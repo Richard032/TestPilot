@@ -7,6 +7,7 @@ from agent_tools import register_tools, tool_exchange
 from ai_instructions.instructions import ActionPromptBuilder
 from ai_services import AiServices
 from command_reply import read_reply
+from knowledge import FIELD_DESCRIPTIONS
 
 
 class Agent:
@@ -66,7 +67,9 @@ class Agent:
                 'unless current test instructions or device evidence show a mismatch. Follow the stored steps as '
                 'written. When referring to an entry, quote its name, steps, and UI labels verbatim. Verify the '
                 'actual outcome on the current device. If the procedure does not fit, report the specific mismatch '
-                'and follow the current test instructions.')
+                'and follow the current test instructions. '
+                'Use platform to assess applicability on the current device; aliases and groups help find relevant entries. '
+                'Knowledge field descriptions: ' + json.dumps(FIELD_DESCRIPTIONS))
         body['parallel_tool_calls'] = False
         body['include'] = ['reasoning.encrypted_content']
         body['input'][-1:-1] = tool_exchange(previous_tool_result)

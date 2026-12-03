@@ -37,6 +37,11 @@ class KnowledgeStore:
                     report TEXT NOT NULL, request TEXT NOT NULL, generation INTEGER NOT NULL,
                     decision TEXT NOT NULL, draft TEXT NOT NULL, PRIMARY KEY(report, request, generation));
             """)
+            columns = {row["name"] for row in connection.execute("PRAGMA table_info(entries)")}
+            for name, default in (("platform", "''"), ("aliases", "'[]'"), ("groups", "'[\"General\"]'")):
+                if name not in columns:
+                    connection.execute(f"ALTER TABLE entries ADD COLUMN {name} TEXT NOT NULL DEFAULT {default}")
+            connection.commit()
             if write:
                 connection.execute("BEGIN IMMEDIATE")
             with connection:
@@ -46,21 +51,23 @@ class KnowledgeStore:
 
     @staticmethod
     def _entry(row):
-        return dict(row, steps=json.loads(row["steps"])) if row else None
+        return dict(row, **{key: json.loads(row[key]) for key in ("steps", "aliases", "groups")}) if row else None
 
     def entries(self, app=None, query=""):
         with self.connect() as db:
-            rows = db.execute("SELECT * FROM entries ORDER BY app, name").fetchall()
-        return [self._entry(row) for row in rows
+            rows = [self._entry(row) for row in db.execute("SELECT * FROM entries ORDER BY app, name")]
+        return [row for row in rows
                 if (app is None or row["app"].casefold() == app.strip().casefold())
                 and query.casefold() in " ".join((row["name"], row["description"],
-                                                row["app"] if app is None else "")).casefold()]
+                                                row["app"] if app is None else "", row["platform"],
+                                                *row["aliases"], *row["groups"])).casefold()]
 
     def lookup(self, app, query="", entry_id=""):
         entries = self.entries(app, query)
         if entry_id:
             return next((row for row in entries if row["id"] == entry_id), None)
-        return [{key: row[key] for key in ("id", "name", "description")} for row in entries[:20]]
+        return [{key: row[key] for key in ("id", "name", "description", "platform", "aliases", "groups")}
+                for row in entries[:20]]
 
     @staticmethod
     def _save(db, draft, entry_id):
@@ -76,9 +83,20 @@ class KnowledgeStore:
         if not all(draft.get(key, "").strip() for key in ("app", "name", "description")) or not draft.get("steps"):
             raise ReviewError("Application, name, description and at least one step are required.")
         revision = uuid4().hex
-        db.execute("INSERT OR REPLACE INTO entries VALUES (?, ?, ?, ?, ?, ?)",
+        metadata = {key: draft.get(key, current[key] if current else default)
+                    for key, default in (("platform", ""), ("aliases", []), ("groups", ["General"]))}
+        if not isinstance(metadata["platform"], str) or any(
+                not isinstance(metadata[key], list) or not all(isinstance(value, str) for value in metadata[key])
+                for key in ("aliases", "groups")):
+            raise ReviewError("Platform must be text; aliases and groups must be lists of text.")
+        db.execute("""INSERT INTO entries (id, app, name, description, steps, revision, platform, aliases, groups)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(id) DO UPDATE SET app=excluded.app, name=excluded.name,
+                   description=excluded.description, steps=excluded.steps, revision=excluded.revision,
+                   platform=excluded.platform, aliases=excluded.aliases, groups=excluded.groups""",
                    (entry_id, draft["app"].strip(), draft["name"].strip(), draft["description"].strip(),
-                    json.dumps(draft["steps"], ensure_ascii=False), revision))
+                    json.dumps(draft["steps"], ensure_ascii=False), revision, metadata["platform"].strip(),
+                    json.dumps(metadata["aliases"], ensure_ascii=False), json.dumps(metadata["groups"], ensure_ascii=False)))
         return revision
 
     def edit(self, draft):
