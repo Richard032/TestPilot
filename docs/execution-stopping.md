@@ -23,6 +23,8 @@ This layer does not filter AI context, select an exploration path or decide whet
 
 An app launch failure is recognized by the operation and the adapter's answered error result, not by platform names or error-text keywords. The RPC boundary raises AppLaunchError only for an answered `mobile_launch_app` failure. A timeout, closed connection or protocol error remains an InfrastructureError and keeps the whole-run policy. Device readiness raises DeviceLocked for a verified lock. Other limits remain shared.
 
+OpenAI request timeouts have two retries before they become a blocking AI failure (three attempts total). This includes model access, input-token counting and response requests. Only transport timeouts and HTTP 408/504 qualify; other HTTP errors and invalid responses retain their existing handling. Each decision attempt checks cancellation, counts input and reserves budget before inference. A timed-out inference keeps its uncertain cost in the ledger, and each retry gets a separate request record and reservation. A token-count timeout sends no inference and reserves no inference budget. Retries stop earlier if the deadline, interruption or shared budget prevents another attempt. They do not execute device commands or change the existing output-token-limit retry.
+
 ## Reporting and exit precedence
 
 A local failure does not become a successful test merely because another device completes. The combined report retains every device's observations. Existing exit precedence stays unchanged: 3 for configuration/infrastructure errors, then 1 for application failure/crash, then 2 for incomplete work, otherwise 0. An adapter-reported launch error remains an error contributing exit 3. Crash observations collected before a failed relaunch remain visible too.

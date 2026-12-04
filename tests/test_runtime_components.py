@@ -8,9 +8,10 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.error
 from contextlib import redirect_stdout
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "runtime"))
 
@@ -28,7 +29,7 @@ from budget import Budget
 from coverage_tracker import CoverageTracker
 from device_adapter.readiness import DeviceReadiness
 from stopping_policy.policy import result_exit_code
-from errors import AppLaunchError, DeviceActionError, InfrastructureError, LimitReached
+from errors import AiRequestTimeout, AppLaunchError, DeviceActionError, InfrastructureError, LimitReached
 from openai_transport import OpenAiTransport
 from redaction import Redactor
 from run_control import RunControl
@@ -474,6 +475,133 @@ class WaitActionTests(unittest.TestCase):
                     self.execute(durationMs=30000)
                 self.assertEqual(self.feedback, ['Wait interrupted. Requested 30000 ms. Actual elapsed wait 100 ms.'])
                 self.assertEqual(self.countdown, [30])
+
+
+class AiTimeoutTests(unittest.TestCase):
+    def test_transport_identifies_timeouts_without_exposing_private_details(self):
+        failures = [TimeoutError('private request'), urllib.error.URLError(TimeoutError('private request')),
+                    urllib.error.HTTPError('private URL', 408, 'private response', {}, None),
+                    urllib.error.HTTPError('private URL', 504, 'private response', {}, None)]
+        for failure in failures:
+            with self.subTest(failure=type(failure).__name__):
+                if isinstance(failure, urllib.error.HTTPError):
+                    self.addCleanup(failure.close)
+                opener = SimpleNamespace(open=Mock(side_effect=failure))
+                transport = OpenAiTransport('synthetic', 100, opener=opener, clock=lambda: 0)
+                with self.assertRaises(AiRequestTimeout) as raised:
+                    transport.request('responses', {})
+                self.assertNotIn('private', str(raised.exception))
+                self.assertEqual(opener.open.call_count, 1)
+
+    def test_token_count_preserves_the_timeout_type(self):
+        opener = SimpleNamespace(open=Mock(side_effect=TimeoutError('private')))
+        transport = OpenAiTransport('synthetic', 100, opener=opener, clock=lambda: 0)
+        with self.assertRaisesRegex(AiRequestTimeout, 'input token count request timed out'):
+            transport.count_input_tokens({'model': MODEL})
+
+    def test_two_response_timeouts_then_success_account_for_all_attempts(self):
+        agent, budget, transport = api_agent([action('wait')])
+        send = transport.request
+        def request_after_timeouts(path, body):
+            if request.call_count < 3:
+                raise AiRequestTimeout('timeout')
+            return send(path, body)
+        request = Mock(side_effect=request_after_timeouts)
+        transport.request = request
+
+        reply = agent.choose('Explore', '', '', [], b'masked', [], [], {})
+
+        self.assertEqual(reply['action'], 'wait')
+        self.assertEqual(request.call_count, 3)
+        self.assertEqual(budget.requests, 3)
+        self.assertEqual(budget.uncertain, 2 * budget.bound)
+        self.assertEqual(budget.pending, 0)
+
+    def test_third_response_timeout_stops_without_a_fourth_request(self):
+        agent, budget, transport = api_agent([])
+        transport.request = Mock(side_effect=AiRequestTimeout('timeout'))
+        with self.assertRaises(AiRequestTimeout):
+            agent.choose('Explore', '', '', [], b'masked', [], [], {})
+        self.assertEqual(transport.request.call_count, 3)
+        self.assertEqual(budget.requests, 3)
+        self.assertEqual(budget.uncertain, 3 * budget.bound)
+
+    def test_two_token_count_timeouts_then_success_send_only_one_inference(self):
+        agent, budget, transport = api_agent([action('wait')])
+        transport.count_input_tokens = Mock(side_effect=[AiRequestTimeout('count timeout'),
+                                                       AiRequestTimeout('count timeout'), 100])
+        request = Mock(wraps=transport.request)
+        transport.request = request
+        reply = agent.choose('Explore', '', '', [], b'masked', [], [], {})
+        self.assertEqual(reply['action'], 'wait')
+        self.assertEqual(transport.count_input_tokens.call_count, 3)
+        self.assertEqual(request.call_count, 1)
+        self.assertEqual(budget.requests, 1)
+        self.assertEqual(budget.uncertain, 0)
+
+    def test_third_token_count_timeout_stops_without_inference(self):
+        agent, budget, transport = api_agent([])
+        transport.count_input_tokens = Mock(side_effect=AiRequestTimeout('count timeout'))
+        transport.request = Mock()
+        with self.assertRaises(AiRequestTimeout):
+            agent.choose('Explore', '', '', [], b'masked', [], [], {})
+        self.assertEqual(transport.count_input_tokens.call_count, 3)
+        transport.request.assert_not_called()
+        self.assertEqual(budget.requests, 0)
+
+    def test_timeout_retry_stops_when_budget_is_spent(self):
+        agent, budget, transport = api_agent([])
+        budget.limit = budget.bound
+        transport.request = Mock(side_effect=AiRequestTimeout('timeout'))
+        with self.assertRaises(LimitReached):
+            agent.choose('Explore', '', '', [], b'masked', [], [], {})
+        self.assertEqual(transport.request.call_count, 1)
+        self.assertEqual(budget.requests, 1)
+
+    def test_non_timeout_provider_errors_are_not_retried(self):
+        agent, _, transport = api_agent([])
+        transport.request = Mock(side_effect=InfrastructureError('HTTP 503'))
+        with self.assertRaises(InfrastructureError):
+            agent.choose('Explore', '', '', [], b'masked', [], [], {})
+        self.assertEqual(transport.request.call_count, 1)
+
+    def test_retry_respects_the_transport_deadline(self):
+        now = 0
+        def timeout(request, timeout):
+            nonlocal now
+            now = 100
+            raise TimeoutError()
+        opener = SimpleNamespace(open=Mock(side_effect=timeout))
+        agent, _, _ = api_agent([])
+        agent.services.transport = OpenAiTransport('synthetic', 100, opener=opener, clock=lambda: now)
+        with self.assertRaisesRegex(LimitReached, 'Whole-run time limit'):
+            agent.choose('Explore', '', '', [], b'masked', [], [], {})
+        self.assertEqual(opener.open.call_count, 1)
+
+    def test_model_access_retries_twice_on_timeout(self):
+        agent, budget, transport = api_agent([])
+        transport.request = Mock(side_effect=[AiRequestTimeout('timeout'), AiRequestTimeout('timeout'), {}])
+        agent.check_access()
+        self.assertEqual(transport.request.call_count, 3)
+        self.assertEqual(budget.requests, 0)
+
+    def test_timeout_retry_does_not_nest_cache_breakpoints(self):
+        _, _, transport = api_agent([action('wait')])
+        send = transport.request
+        bodies = []
+        def request(path, body):
+            bodies.append(body)
+            if len(bodies) < 3:
+                raise AiRequestTimeout('timeout')
+            return send(path, body)
+        transport.request = request
+        model = 'gpt-5.6-luna'
+        agent = Agent({'ai-model': {'name': model, 'api-key': 'synthetic'}},
+                      Budget(model, 5, 'USD'), time.time() + 30, transport=transport)
+        agent.choose('Explore', '', '', [], b'masked', [], [], {})
+        self.assertEqual(bodies[0], bodies[1])
+        self.assertEqual(bodies[1], bodies[2])
+        self.assertIsInstance(bodies[2]['input'][0]['content'][0]['text'], str)
 
 
 class IncompleteResponseTests(unittest.TestCase):

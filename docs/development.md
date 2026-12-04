@@ -68,7 +68,7 @@ RunState stores data only. RunCoordinator orders steps and handles failure/clean
 
 Each objective has its own ScenarioSession. Workers share only the run stop signal, budget, and synchronized journal. Tests provide fake phones, agents, HTTP transport, process functions, and clocks through normal constructors. Do not bypass constructors to create test objects.
 
-TestPilot runs each decision, completion review and instruction proposal as a single Agents SDK turn. The SDK uses TestPilot's audited Responses model adapter. TestPilot reserves budget and journals each provider request before transport, preserves provider status for response handling, and dispatches commands through its existing queue. SDK tracing and automatic retries are disabled. Reinstall the Python support runtime after upgrading to this revision to pick up the SDK dependency.
+TestPilot runs each decision, completion review and instruction proposal as a single Agents SDK turn. The SDK uses TestPilot's audited Responses model adapter. TestPilot reserves budget and journals each provider request before transport, preserves provider status for response handling, and dispatches commands through its existing queue. SDK tracing and SDK automatic retries are disabled. TestPilot itself retries a timed-out request up to twice, including input-token-count timeouts, within the existing time, cancellation and budget limits. Reinstall the Python support runtime after upgrading to this revision to pick up the runtime changes.
 
 ## Run the checks
 
