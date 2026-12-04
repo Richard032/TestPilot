@@ -8,6 +8,7 @@ from budget import MAX_OUTPUT
 from evidence import atomic
 from errors import InfrastructureError
 from result_review.contracts import EvidenceRequest
+from . import FIELD_DESCRIPTIONS
 
 
 
@@ -25,7 +26,7 @@ PROPOSAL_FORMAT = {
                 "items": {
                     "type": "object",
                     "additionalProperties": False,
-                    "required": ["app", "operation", "entryId", "description", "name", "steps"],
+                    "required": ["app", "operation", "entryId", "description", "name", "steps", "platform", "aliases", "groups"],
                     "properties": {
                         "app": {"type": "string"},
                         "operation": {"type": "string", "enum": ["add", "update", "delete"]},
@@ -33,6 +34,9 @@ PROPOSAL_FORMAT = {
                         "description": {"type": "string"},
                         "name": {"type": "string"},
                         "steps": {"type": "array", "items": {"type": "string"}},
+                        "platform": {"type": "string"},
+                        "aliases": {"type": "array", "items": {"type": "string"}},
+                        "groups": {"type": "array", "items": {"type": "string"}},
                     },
                 },
             },
@@ -63,7 +67,8 @@ class OpenAiKnowledgeProposal:
                     "Do not include credentials or personal data. An uncertain observation is not learned knowledge. "
                     "Return the proposed changes in requests using the supplied schema. "
                     "Use an empty requests array if there are no changes or no app identity. "
-                    "Use only the provided app names and existing IDs. For additions, set entryId to an empty string.")},
+                    "Use only the provided app names and existing IDs. For additions, set entryId to an empty string. "
+                    "Knowledge field descriptions: " + json.dumps(FIELD_DESCRIPTIONS))},
                 {"role": "user", "content": json.dumps(request.evidence, ensure_ascii=False)}]},
             "knowledge proposal", request.request_observer)
         if response.get("status") != "completed":
@@ -138,7 +143,13 @@ def normalize(item, catalogues, redactor):
     if not all(isinstance(value, str) and value.strip() for value in (name, description)) or not (
             isinstance(steps, list) and steps and all(isinstance(step, str) and step.strip() for step in steps)):
         raise InfrastructureError("A proposal needs a name, description and ordered steps.")
-    text = redactor.object(dict(name=name, description=description, steps=steps))
+    metadata = {key: item.get(key, existing[key] if existing else default)
+                for key, default in (("platform", ""), ("aliases", []), ("groups", ["General"]))}
+    if not isinstance(metadata["platform"], str) or any(
+            not isinstance(metadata[key], list) or not all(isinstance(value, str) for value in metadata[key])
+            for key in ("aliases", "groups")):
+        raise InfrastructureError("Knowledge platform must be text; aliases and groups must be lists of text.")
+    text = redactor.object(dict(name=name, description=description, steps=steps, **metadata))
     return dict(text, id=uuid4().hex, app=item["app"], operation=operation,
                 entryId=existing["id"] if existing and operation != "add" else "",
                 revision=existing["revision"] if existing and operation != "add" else "",

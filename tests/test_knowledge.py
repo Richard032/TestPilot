@@ -1,6 +1,7 @@
 """Verify approval, standalone editing and agent lookup without provider access."""
 
 import json
+import sqlite3
 from pathlib import Path
 import sys
 import tempfile
@@ -43,6 +44,54 @@ class KnowledgeTests(unittest.TestCase):
         self.assertEqual(error.exception.latest, "new")
         self.assertEqual(self.store.history("run", "p"), [])
         self.assertEqual(self.store.entries(), [])
+
+    def test_existing_database_columns_do_not_block_acceptance(self):
+        with self.store.connect(write=True) as db:
+            db.execute("ALTER TABLE entries ADD COLUMN annotation TEXT NOT NULL DEFAULT 'retained'")
+        self.store.review("run", self.proposal, 0, "accepted")
+        entry, = self.store.entries()
+        self.assertEqual(entry["steps"], self.proposal["steps"])
+        self.assertEqual(entry["annotation"], "retained")
+
+    def test_legacy_database_is_upgraded_without_losing_entries(self):
+        store = KnowledgeStore(self.root / "legacy")
+        store.path.parent.mkdir(parents=True)
+        with sqlite3.connect(store.path) as db:
+            db.execute("CREATE TABLE entries (id TEXT PRIMARY KEY, app TEXT, name TEXT, description TEXT, steps TEXT, revision TEXT)")
+            db.execute("INSERT INTO entries VALUES ('old', 'ECON-M', 'Open XPA', 'Import', '[\"Select file\"]', 'r1')")
+        entry, = store.entries()
+        self.assertEqual(entry["id"], "old")
+        self.assertEqual(entry["steps"], ["Select file"])
+        self.assertEqual((entry["platform"], entry["aliases"], entry["groups"]), ("", [], ["General"]))
+
+    def test_older_editor_form_preserves_metadata_on_update(self):
+        self.store.edit(dict(self.proposal, platform="ios", aliases=["Import file"], groups=["Offline XPA"]))
+        original, = self.store.entries()
+        page = KnowledgePage(self.store, "token")
+        page.change("/edit", dict(action="save", app="ECON-M", entryId=original["id"],
+                                  revision=original["revision"], name="Import XPA", description="Import", steps="Select file"))
+        entry, = self.store.entries()
+        self.assertEqual((entry["platform"], entry["aliases"], entry["groups"]),
+                         ("ios", ["Import file"], ["Offline XPA"]))
+
+    def test_editor_saves_metadata_and_explains_fields(self):
+        page = KnowledgePage(self.store, "token")
+        page.change("/edit", dict(action="save", app="ECON-M", name="Open XPA", description="Import",
+                                  steps="Select file", platform="ios", aliases="Import file\nLoad XPA", groups="Offline XPA"))
+        entry, = self.store.entries()
+        self.assertEqual(entry["aliases"], ["Import file", "Load XPA"])
+        self.assertEqual(entry["groups"], ["Offline XPA"])
+        self.assertEqual(entry["platform"], "ios")
+        self.assertIn("blank means unspecified", page.database(""))
+
+    def test_lookup_searches_aliases_and_groups_and_returns_metadata(self):
+        self.store.edit(dict(self.proposal, platform="ios", aliases=["Import file"], groups=["Offline data"]))
+        by_alias = self.store.lookup("ECON-M", "Import file")
+        self.assertEqual(by_alias, self.store.lookup("ECON-M", "Offline data"))
+        self.assertEqual(by_alias[0]["platform"], "ios")
+        detail = self.store.lookup("ECON-M", entry_id=by_alias[0]["id"])
+        self.assertEqual(detail["steps"], self.proposal["steps"])
+        self.assertEqual(detail["aliases"], ["Import file"])
 
     def test_reopening_a_rejected_request_allows_acceptance(self):
         self.store.review("run", self.proposal, 0, "rejected")
@@ -147,11 +196,14 @@ class KnowledgeTests(unittest.TestCase):
         class Generator:
             def propose(self, request):
                 return [dict(app="ECON-M", operation="add", name="Open XPA", description="Learned private-secret",
-                             steps=["Tap the filename"])]
+                             steps=["Tap the filename"], platform="ios", aliases=["Import XPA"], groups=["Offline XPA"])]
         write_proposals(self.folder, Generator(), None, self.store, Redactor({"secret": "private-secret"}),
                         [{"app-name": "ECON-M"}], {})
         record = json.loads((self.folder / "knowledge-proposals.json").read_text())
         self.assertEqual(record["requests"][0]["description"], "Learned <redacted>")
+        self.assertEqual(record["requests"][0]["platform"], "ios")
+        self.assertEqual(record["requests"][0]["aliases"], ["Import XPA"])
+        self.assertEqual(record["requests"][0]["groups"], ["Offline XPA"])
         self.assertEqual(self.store.entries(), [])
 
 
@@ -162,6 +214,24 @@ def knowledge_call(arguments, call_id):
 
 
 class AgentKnowledgeTests(unittest.TestCase):
+    def test_agent_receives_approved_metadata_and_steps_from_the_database(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = KnowledgeStore(root)
+            store.edit(dict(app="ECON-M", operation="add", name="Open XPA", description="Import offline data",
+                            steps=["Select the filename"], platform="ios", aliases=["Import file"], groups=["Offline XPA"]))
+            entry, = store.entries()
+            agent, _, transport = api_agent([
+                knowledge_call({"query": "Import file"}, "search"),
+                knowledge_call({"entryId": entry["id"]}, "read"), action()])
+            agent.choose("Test XPA", "", "", [], b"", [], [], {},
+                         knowledge_lookup=lambda **args: store.lookup("ECON-M", **args))
+            outputs = [json.loads(item["output"])["approvedKnowledge"] for item in transport.bodies[-1]["input"]
+                       if item.get("type") == "function_call_output"]
+            self.assertEqual(outputs[0][0]["aliases"], ["Import file"])
+            self.assertEqual(outputs[1]["platform"], "ios")
+            self.assertEqual(outputs[1]["groups"], ["Offline XPA"])
+            self.assertEqual(outputs[1]["steps"], ["Select the filename"])
+
     def test_agent_can_search_and_read_approved_steps_before_choosing_a_command(self):
         agent, _, transport = api_agent([
             knowledge_call({"query": "Open XPA"}, "search"), knowledge_call({"entryId": "one"}, "read"),
@@ -176,6 +246,8 @@ class AgentKnowledgeTests(unittest.TestCase):
         self.assertIn("human-reviewed procedure", instructions)
         self.assertIn("quote its name, steps, and UI labels verbatim", instructions)
         self.assertIn("report the specific mismatch", instructions)
+        self.assertIn("Knowledge field descriptions", instructions)
+        self.assertIn("blank means unspecified", instructions)
         outputs = [item for item in transport.bodies[-1]["input"] if item.get("type") == "function_call_output"]
         self.assertEqual([result["call_id"] for result in outputs], ["search", "read"])
         self.assertIn("Tap the filename first", outputs[-1]["output"])

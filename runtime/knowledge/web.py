@@ -14,6 +14,7 @@ import time
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from .store import KnowledgeStore, ReviewError, StaleReport
+from . import FIELD_DESCRIPTIONS
 
 
 PORT = 8765
@@ -59,6 +60,13 @@ class KnowledgePage:
                   f'<label>Description <textarea name="description">{esc(draft.get("description", ""))}</textarea></label><br>'
                   f'<label>Steps, one per line <textarea name="steps" rows="6">'
                   f'{esc(chr(10).join(draft.get("steps", [])))}</textarea></label><br>')
+        output += (f'<label>Platform <input name="platform" value="{esc(draft.get("platform", ""))}"></label><br>'
+                   f'<label>Aliases, one per line <textarea name="aliases">'
+                   f'{esc(chr(10).join(draft.get("aliases", [])))}</textarea></label><br>'
+                   f'<label>Groups, one per line <textarea name="groups">'
+                   f'{esc(chr(10).join(draft.get("groups", ["General"])))}</textarea></label><br>')
+        output += "<details><summary>Field descriptions</summary><dl>" + "".join(
+            f"<dt>{esc(key)}</dt><dd>{esc(value)}</dd>" for key, value in FIELD_DESCRIPTIONS.items()) + "</dl></details>"
         if review:
             choices = ("delete", "update") if current else ("add",)
             options = "".join(f'<option{" selected" if operation == draft["operation"] else ""}>{operation}</option>'
@@ -131,8 +139,15 @@ class KnowledgePage:
 
     @staticmethod
     def draft(values):
-        return dict(name=values.get("name", ""), description=values.get("description", ""),
-                    steps=[line.strip() for line in values.get("steps", "").splitlines() if line.strip()])
+        draft = dict(name=values.get("name", ""), description=values.get("description", ""),
+                     steps=[line.strip() for line in values.get("steps", "").splitlines() if line.strip()])
+        # Older open report forms omit metadata; keep the saved values in that case.
+        if "platform" in values:
+            draft["platform"] = values["platform"].strip()
+        for key in ("aliases", "groups"):
+            if key in values:
+                draft[key] = [line.strip() for line in values[key].splitlines() if line.strip()]
+        return draft
 
     def change(self, route, values):
         action = values.get("action")
