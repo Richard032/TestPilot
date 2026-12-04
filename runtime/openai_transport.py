@@ -6,7 +6,7 @@ import time
 import urllib.error
 import urllib.request
 import truststore
-from errors import InfrastructureError, LimitReached
+from errors import AiRequestTimeout, InfrastructureError, LimitReached
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -38,6 +38,8 @@ class OpenAiTransport:
         payload = {field: body[field] for field in fields if field in body}
         try:
             response = self.request("responses/input_tokens", payload)
+        except AiRequestTimeout:
+            raise AiRequestTimeout("OpenAI input token count request timed out") from None
         except InfrastructureError as error:
             raise InfrastructureError("Could not count provider input tokens: " + str(error)) from None
         count = response.get("input_tokens") if isinstance(response, dict) else None
@@ -56,9 +58,17 @@ class OpenAiTransport:
                 return json.load(response)
         except urllib.error.HTTPError as error:
             # Provider error bodies may echo private input. Keep only the status.
+            if error.code in (408, 504):
+                raise AiRequestTimeout("OpenAI API request timed out with HTTP " + str(error.code)) from None
             raise InfrastructureError(
                 "OpenAI API request failed with HTTP " + str(error.code)
             ) from None
+        except TimeoutError:
+            raise AiRequestTimeout("OpenAI API request timed out") from None
+        except urllib.error.URLError as error:
+            if isinstance(error.reason, TimeoutError):
+                raise AiRequestTimeout("OpenAI API request timed out") from None
+            raise InfrastructureError("OpenAI API transport/response failed: URLError") from None
         except (OSError, ValueError) as error:
             raise InfrastructureError(
                 "OpenAI API transport/response failed: " + type(error).__name__

@@ -13,6 +13,10 @@ class InfrastructureError(Exception):
     """A required tool, response, or safety check did not work."""
 
 
+class AiRequestTimeout(InfrastructureError):
+    """An OpenAI request timed out and may be retried within the run limits."""
+
+
 class DeviceServerStartupError(InfrastructureError):
     """The native helper answered that its device server did not start."""
 

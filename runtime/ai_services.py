@@ -1,12 +1,16 @@
 """Accounted access to the OpenAI provider."""
 
 import time
+from copy import deepcopy
 from agents_sdk import run_turn
+from errors import AiRequestTimeout
 from openai_transport import OpenAiTransport
 
 
 class AiServices:
     """Provide model access and account for provider requests."""
+
+    MAX_TIMEOUT_RETRIES = 2
 
     def __init__(self, config, budget, deadline, transport=None, clock=time.monotonic):
         self.model = config["ai-model"]["name"]
@@ -16,7 +20,13 @@ class AiServices:
 
     def check_access(self):
         """Check model access without issuing an inference request."""
-        self.transport.request("models/" + self.model)
+        for attempt in range(self.MAX_TIMEOUT_RETRIES + 1):
+            try:
+                self.transport.request("models/" + self.model)
+                return
+            except AiRequestTimeout:
+                if attempt == self.MAX_TIMEOUT_RETRIES:
+                    raise
 
     def send_post_run(self, body, kind, observer=None):
         """Account for a final proposal even after the testing budget is spent."""
@@ -26,8 +36,19 @@ class AiServices:
              allow_overrun=False):
         if check_cancelled is not None:
             check_cancelled()
-        return run_turn(body, lambda request: self._send(
+        return run_turn(body, lambda request: self._send_with_retries(
             request, kind, observer, check_cancelled, report_timing, allow_overrun))
+
+    def _send_with_retries(self, body, kind, observer, check_cancelled, report_timing, allow_overrun):
+        for attempt in range(self.MAX_TIMEOUT_RETRIES + 1):
+            attempt_kind = kind if attempt == 0 else f"{kind} timeout retry {attempt}"
+            try:
+                # Each attempt needs its own journal and budget reservation. No device action has run.
+                return self._send(deepcopy(body), attempt_kind, observer, check_cancelled,
+                                  report_timing, allow_overrun)
+            except AiRequestTimeout:
+                if attempt == self.MAX_TIMEOUT_RETRIES:
+                    raise
 
     def _send(self, body, kind, observer, check_cancelled, report_timing, allow_overrun):
         if check_cancelled is not None:
@@ -72,6 +93,9 @@ class AiServices:
             provider_status = response.get('status') if isinstance(response, dict) else None
             status = provider_status if provider_status in ('completed', 'incomplete', 'failed') else 'unknown response'
             return response
+        except AiRequestTimeout:
+            status = 'timed out'
+            raise
         finally:
             seconds = max(0, self.clock() - started)
             usage = response.get("usage") if isinstance(response, dict) else None

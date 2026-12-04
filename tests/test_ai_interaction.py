@@ -10,7 +10,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'runtime'))
 from activity import ActivityLog
 from ai_interaction import AiInteraction
-from errors import InfrastructureError, LimitReached
+from errors import AiRequestTimeout, InfrastructureError, LimitReached
 from openai_transport import OpenAiTransport
 from evidence import ScenarioEvidence
 from redaction import Redactor
@@ -381,6 +381,47 @@ class AiInteractionTests(unittest.TestCase):
 
         self.assertEqual(budget.snapshot()["requests"], 1)
         self.assertEqual(len(self.session.result["aiRequests"]), 1)
+
+    def test_timeout_retries_have_separate_records_and_accounting(self):
+        agent, budget, transport = api_agent([action('wait')])
+        send = transport.request
+        calls = []
+
+        def request(path, body):
+            calls.append(body)
+            if len(calls) < 3:
+                raise AiRequestTimeout('timeout')
+            return send(path, body)
+
+        transport.request = request
+        reply = self.interaction.choose(self.mobile, self.session, agent, self.evidence, lambda: None)
+
+        self.assertEqual(reply['action'], 'wait')
+        rows = self.session.result['aiRequests']
+        self.assertEqual([row['kind'] for row in rows],
+                         ['decision', 'decision timeout retry 1', 'decision timeout retry 2'])
+        self.assertEqual([row['status'] for row in rows], ['timed out', 'timed out', 'completed'])
+        self.assertEqual(budget.requests, 3)
+        self.assertEqual(budget.uncertain, 2 * budget.bound)
+        self.assertEqual(calls[0], calls[1])
+        self.assertEqual(calls[1], calls[2])
+        self.assertEqual(self.mobile.calls, [])
+
+    def test_interruption_after_timeout_prevents_retry(self):
+        agent, budget, transport = api_agent([])
+        calls = []
+
+        def request(path, body):
+            calls.append(path)
+            self.control.interrupt()
+            raise AiRequestTimeout('timeout')
+
+        transport.request = request
+        with self.assertRaisesRegex(LimitReached, 'User interrupted'):
+            self.interaction.choose(self.mobile, self.session, agent, self.evidence, lambda: None)
+        self.assertEqual(calls, ['responses'])
+        self.assertEqual(budget.requests, 1)
+        self.assertEqual([row['status'] for row in self.session.result['aiRequests']], ['timed out'])
 
     def test_output_limit_retry_has_its_own_request_record(self):
         agent, _, _ = api_agent([])
