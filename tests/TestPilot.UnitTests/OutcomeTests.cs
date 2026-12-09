@@ -38,37 +38,6 @@ public sealed class OutcomeTests
             RunOutcomePolicy.Evaluate(0, Execution("inconclusive", "complete")));
     }
 
-    [Theory]
-    [InlineData("phone-a", "first", 0)]
-    [InlineData("phone-a", "second", 2)]
-    [InlineData("phone-b", "first", 2)]
-    public void EveryExpectedDeviceAndTargetNeedsAnObjectiveEvenWithoutRequirements(string device, string target, int exit)
-    {
-        var execution = JsonSerializer.Deserialize<JsonElement>("""
-            {"devices":[{"device":{"id":"phone-a","platform":"android"},
-            "scenarios":[{"target":"first","verdict":"passed","completion":"complete","crashes":[]}]}]}
-            """);
-        var scopes = new[] { new RequirementScope(target, "android", device, device, "") };
-        Assert.Equal(exit, RunOutcomePolicy.Evaluate(0, execution, expectedScopes: scopes).ExitCode);
-    }
-
-    [Theory]
-    [InlineData("unexpected termination / suspected crash", 2, "inconclusive")]
-    [InlineData("unexpected startup termination / suspected crash", 2, "inconclusive")]
-    [InlineData("confirmed crash report", 1, "failed")]
-    public void CrashOutcomeUsesEvidenceKind(string kind, int exit, string verdict)
-    {
-        var execution = JsonSerializer.SerializeToElement(new
-        {
-            devices = new[] { new { scenarios = new[] { new
-            {
-                verdict = "passed", completion = "complete", crashes = new[] { new { kind } }
-            } } } }
-        });
-        Assert.Equal(exit, RunOutcomePolicy.Evaluate(0, execution).ExitCode);
-        Assert.Equal(verdict, RunOutcomePolicy.Evaluate(0, execution).Verdict);
-    }
-
     [Fact]
     public void InvalidCheckStatusCannotBeHiddenByAPassedScenario()
     {

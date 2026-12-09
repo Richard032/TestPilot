@@ -1,6 +1,5 @@
 """Verify approval, standalone editing and agent lookup without provider access."""
 
-from contextlib import closing
 import json
 import sqlite3
 from pathlib import Path
@@ -38,79 +37,6 @@ class KnowledgeTests(unittest.TestCase):
         self.assertEqual(self.store.entries("Other app"), [])
         self.assertEqual(self.store.history("run", "p")[0]["decision"], "accepted")
 
-    def test_renaming_knowledge_keeps_its_id_and_old_name_searchable(self):
-        self.store.edit(self.proposal)
-        original, = self.store.entries()
-        self.store.edit(dict(self.proposal, name="Import an offline file", aliases=["Load a fixture"],
-                             entryId=original["id"], revision=original["revision"]))
-        renamed = self.store.lookup("ECON-M", entry_id=original["id"])
-        self.assertEqual(renamed["name"], "Import an offline file")
-        self.assertEqual(renamed["aliases"], ["Load a fixture", "Open XPA"])
-        self.assertEqual(self.store.lookup("econ-m", "open XPA")[0]["id"], original["id"])
-        self.assertEqual(self.store.lookup("econ-m", "load fixture")[0]["id"], original["id"])
-
-    def test_index_and_lookup_limit_results_to_shared_and_current_platform_entries(self):
-        for app, name, platform in (("ECON-M", "Android picker", "android"),
-                                    ("ECON-M", "iOS picker", "ios"),
-                                    ("ECON-M", "Open XPA", ""),
-                                    ("Other app", "Other instructions", "")):
-            self.store.edit(dict(self.proposal, app=app, name=name, platform=platform))
-        index = self.store.group_index("econ-m", "ios")
-        self.assertEqual([(row["name"], row["count"]) for row in index["groups"]], [("General", 2)])
-        page = self.store.browse("econ-m", platform="ios", group="General")
-        self.assertEqual([row["name"] for row in page["procedures"]], ["iOS picker", "Open XPA"])
-        self.assertEqual(set(page["procedures"][0]), {"id", "name", "aliases", "description", "groups"})
-        android, = self.store.lookup("ECON-M", "picker", platform="android")
-        self.assertIsNone(self.store.lookup("ECON-M", entry_id=android["id"], platform="ios"))
-
-    def test_group_page_exposes_descriptions_before_steps(self):
-        for i in range(21):
-            self.store.edit(dict(self.proposal, name=f"Procedure {i:02}", groups=["Fixtures", "Setup"]))
-        groups = self.store.browse("ECON-M", platform="ios")
-        self.assertEqual([(row["name"], row["count"]) for row in groups["groups"]], [("Fixtures", 21), ("Setup", 21)])
-        fixture_group = groups["groups"][0]
-        self.assertEqual(len(fixture_group["knowledgeIds"]), 5)
-        first = self.store.browse("ECON-M", platform="ios", group=fixture_group["id"])
-        second = self.store.browse("ECON-M", platform="ios", group=fixture_group["id"], offset=first["nextOffset"])
-        self.assertEqual(len(first["procedures"]), 20)
-        self.assertIsNone(second["nextOffset"])
-        description, = second["procedures"]
-        self.assertEqual(description["name"], "Procedure 20")
-        self.assertEqual(description["description"], self.proposal["description"])
-        self.assertNotIn("steps", description)
-        entry = self.store.browse("ECON-M", platform="ios", entry_id=description["id"])
-        self.assertEqual(entry["steps"], self.proposal["steps"])
-        self.assertEqual(entry["description"], description["description"])
-        self.assertEqual(entry["id"], description["id"])
-        self.assertEqual([group["name"] for group in entry["groups"]], ["Fixtures", "Setup"])
-
-    def test_search_across_groups_matches_aliases_without_exposing_steps(self):
-        for platform, groups in (("ios", ["Offline files", "Setup"]), ("android", ["Offline files"])):
-            self.store.edit(dict(self.proposal, name="Load offline data", aliases=["Open XPA"],
-                                 platform=platform, groups=groups))
-        results = self.store.browse("ECON-M", platform="ios", query="How do I open the XPA?")
-        row, = results["procedures"]
-        self.assertEqual(row["name"], "Load offline data")
-        self.assertEqual([group["name"] for group in row["groups"]], ["Offline files", "Setup"])
-        self.assertNotIn("steps", row)
-        entry = self.store.browse("ECON-M", platform="ios", entry_id=row["id"])
-        self.assertEqual(entry["steps"], self.proposal["steps"])
-
-    def test_existing_entries_gain_default_metadata_without_changing_their_ids(self):
-        store = KnowledgeStore(self.root / "legacy")
-        store.path.parent.mkdir(parents=True)
-        with closing(sqlite3.connect(store.path)) as db, db:
-            db.execute("CREATE TABLE entries (id TEXT PRIMARY KEY, app TEXT, name TEXT, "
-                       "description TEXT, steps TEXT, revision TEXT)")
-            db.execute("INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?)",
-                       ("old-id", "ECON-M", "Open XPA", "Offline file", '["Select file"]', "old-revision"))
-        group, = store.group_index("ECON-M", "ios")["groups"]
-        self.assertEqual((group["name"], group["knowledgeIds"]), ("General", ["old-id"]))
-        entry = store.lookup("ECON-M", entry_id="old-id", platform="android")
-        self.assertEqual(entry["steps"], ["Select file"])
-        self.assertEqual(entry["revision"], "old-revision")
-        self.assertEqual(entry["groups"], ["General"])
-
     def test_old_report_rejects_write_and_identifies_the_latest_report(self):
         self.store.register("new", self.root, "2026-11-20T10:00:00Z")
         with self.assertRaises(StaleReport) as error:
@@ -118,6 +44,54 @@ class KnowledgeTests(unittest.TestCase):
         self.assertEqual(error.exception.latest, "new")
         self.assertEqual(self.store.history("run", "p"), [])
         self.assertEqual(self.store.entries(), [])
+
+    def test_existing_database_columns_do_not_block_acceptance(self):
+        with self.store.connect(write=True) as db:
+            db.execute("ALTER TABLE entries ADD COLUMN annotation TEXT NOT NULL DEFAULT 'retained'")
+        self.store.review("run", self.proposal, 0, "accepted")
+        entry, = self.store.entries()
+        self.assertEqual(entry["steps"], self.proposal["steps"])
+        self.assertEqual(entry["annotation"], "retained")
+
+    def test_legacy_database_is_upgraded_without_losing_entries(self):
+        store = KnowledgeStore(self.root / "legacy")
+        store.path.parent.mkdir(parents=True)
+        with sqlite3.connect(store.path) as db:
+            db.execute("CREATE TABLE entries (id TEXT PRIMARY KEY, app TEXT, name TEXT, description TEXT, steps TEXT, revision TEXT)")
+            db.execute("INSERT INTO entries VALUES ('old', 'ECON-M', 'Open XPA', 'Import', '[\"Select file\"]', 'r1')")
+        entry, = store.entries()
+        self.assertEqual(entry["id"], "old")
+        self.assertEqual(entry["steps"], ["Select file"])
+        self.assertEqual((entry["platform"], entry["aliases"], entry["groups"]), ("", [], ["General"]))
+
+    def test_older_editor_form_preserves_metadata_on_update(self):
+        self.store.edit(dict(self.proposal, platform="ios", aliases=["Import file"], groups=["Offline XPA"]))
+        original, = self.store.entries()
+        page = KnowledgePage(self.store, "token")
+        page.change("/edit", dict(action="save", app="ECON-M", entryId=original["id"],
+                                  revision=original["revision"], name="Import XPA", description="Import", steps="Select file"))
+        entry, = self.store.entries()
+        self.assertEqual((entry["platform"], entry["aliases"], entry["groups"]),
+                         ("ios", ["Import file"], ["Offline XPA"]))
+
+    def test_editor_saves_metadata_and_explains_fields(self):
+        page = KnowledgePage(self.store, "token")
+        page.change("/edit", dict(action="save", app="ECON-M", name="Open XPA", description="Import",
+                                  steps="Select file", platform="ios", aliases="Import file\nLoad XPA", groups="Offline XPA"))
+        entry, = self.store.entries()
+        self.assertEqual(entry["aliases"], ["Import file", "Load XPA"])
+        self.assertEqual(entry["groups"], ["Offline XPA"])
+        self.assertEqual(entry["platform"], "ios")
+        self.assertIn("blank means unspecified", page.database(""))
+
+    def test_lookup_searches_aliases_and_groups_and_returns_metadata(self):
+        self.store.edit(dict(self.proposal, platform="ios", aliases=["Import file"], groups=["Offline data"]))
+        by_alias = self.store.lookup("ECON-M", "Import file")
+        self.assertEqual(by_alias, self.store.lookup("ECON-M", "Offline data"))
+        self.assertEqual(by_alias[0]["platform"], "ios")
+        detail = self.store.lookup("ECON-M", entry_id=by_alias[0]["id"])
+        self.assertEqual(detail["steps"], self.proposal["steps"])
+        self.assertEqual(detail["aliases"], ["Import file"])
 
     def test_reopening_a_rejected_request_allows_acceptance(self):
         self.store.review("run", self.proposal, 0, "rejected")
@@ -218,30 +192,18 @@ class KnowledgeTests(unittest.TestCase):
         self.assertEqual(result["steps"], scenario["steps"])
         self.assertEqual(scenario["exploration"]["applicationMap"]["observations"], [screen])
 
-    def test_invalid_proposal_does_not_discard_valid_requests(self):
-        class Generator:
-            def propose(self, request):
-                return [dict(app="ECON-M", operation="update", entryId="missing"),
-                        dict(app="ECON-M", operation="add", name="Open XPA",
-                             description="Choose a file", steps=["Tap the filename"])]
-
-        write_proposals(self.folder, Generator(), None, self.store, Redactor({}),
-                        [{"app-name": "ECON-M"}], {})
-        record = json.loads((self.folder / "knowledge-proposals.json").read_text())
-        self.assertEqual([row["name"] for row in record["requests"]], ["Open XPA"])
-        self.assertIn("Skipped 1 invalid request", record["message"])
-        self.assertIn("Request 1: An update or deletion did not identify an approved entry.", record["message"])
-
     def test_post_run_proposal_redacts_and_waits_for_approval(self):
         class Generator:
             def propose(self, request):
-                return [dict(app="ECON-M", operation="add", name="Open XPA", description="Learned private-secret", groups=["Offline files"],
-                             steps=["Tap the filename"])]
+                return [dict(app="ECON-M", operation="add", name="Open XPA", description="Learned private-secret",
+                             steps=["Tap the filename"], platform="ios", aliases=["Import XPA"], groups=["Offline XPA"])]
         write_proposals(self.folder, Generator(), None, self.store, Redactor({"secret": "private-secret"}),
                         [{"app-name": "ECON-M"}], {})
         record = json.loads((self.folder / "knowledge-proposals.json").read_text())
         self.assertEqual(record["requests"][0]["description"], "Learned <redacted>")
-        self.assertEqual(record["requests"][0]["groups"], ["Offline files"])
+        self.assertEqual(record["requests"][0]["platform"], "ios")
+        self.assertEqual(record["requests"][0]["aliases"], ["Import XPA"])
+        self.assertEqual(record["requests"][0]["groups"], ["Offline XPA"])
         self.assertEqual(self.store.entries(), [])
 
 
@@ -252,9 +214,27 @@ def knowledge_call(arguments, call_id):
 
 
 class AgentKnowledgeTests(unittest.TestCase):
+    def test_agent_receives_approved_metadata_and_steps_from_the_database(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = KnowledgeStore(root)
+            store.edit(dict(app="ECON-M", operation="add", name="Open XPA", description="Import offline data",
+                            steps=["Select the filename"], platform="ios", aliases=["Import file"], groups=["Offline XPA"]))
+            entry, = store.entries()
+            agent, _, transport = api_agent([
+                knowledge_call({"query": "Import file"}, "search"),
+                knowledge_call({"entryId": entry["id"]}, "read"), action()])
+            agent.choose("Test XPA", "", "", [], b"", [], [], {},
+                         knowledge_lookup=lambda **args: store.lookup("ECON-M", **args))
+            outputs = [json.loads(item["output"])["approvedKnowledge"] for item in transport.bodies[-1]["input"]
+                       if item.get("type") == "function_call_output"]
+            self.assertEqual(outputs[0][0]["aliases"], ["Import file"])
+            self.assertEqual(outputs[1]["platform"], "ios")
+            self.assertEqual(outputs[1]["groups"], ["Offline XPA"])
+            self.assertEqual(outputs[1]["steps"], ["Select the filename"])
+
     def test_agent_can_search_and_read_approved_steps_before_choosing_a_command(self):
         agent, _, transport = api_agent([
-            knowledge_call({"group": "Offline files", "query": "Open XPA"}, "search"), knowledge_call({"entryId": "one"}, "read"),
+            knowledge_call({"query": "Open XPA"}, "search"), knowledge_call({"entryId": "one"}, "read"),
             action()])
         responses = {"": [{"id": "one", "name": "Open XPA"}],
                      "one": {"steps": ["Tap the filename first"]}}
@@ -263,22 +243,14 @@ class AgentKnowledgeTests(unittest.TestCase):
         self.assertEqual(reply["action"], "done")
         instructions = transport.bodies[0]["input"][0]["content"]
         self.assertIn("Approved app knowledge is available", instructions)
-        self.assertIn("Consult knowledge when you encounter a new task", instructions)
         self.assertIn("human-reviewed procedure", instructions)
         self.assertIn("quote its name, steps, and UI labels verbatim", instructions)
         self.assertIn("report the specific mismatch", instructions)
+        self.assertIn("Knowledge field descriptions", instructions)
+        self.assertIn("blank means unspecified", instructions)
         outputs = [item for item in transport.bodies[-1]["input"] if item.get("type") == "function_call_output"]
         self.assertEqual([result["call_id"] for result in outputs], ["search", "read"])
         self.assertIn("Tap the filename first", outputs[-1]["output"])
-
-    def test_initial_index_contains_groups_without_procedure_steps(self):
-        agent, _, transport = api_agent([action()])
-        index = {"groups": [{"name": "Offline files", "count": 3}], "nextOffset": None}
-        agent.choose("Test XPA", "", "", [], b"", [], [], {}, knowledge_index=index,
-                     knowledge_lookup=lambda **args: [])
-        index_text = transport.bodies[0]["input"][-1]["content"][-1]["text"]
-        self.assertIn(json.dumps(index), index_text)
-        self.assertNotIn('"steps"', index_text)
 
     def test_disabled_agent_does_not_advertise_knowledge_lookup(self):
         agent, _, transport = api_agent([action()])

@@ -7,6 +7,7 @@ from agent_tools import register_tools, tool_exchange
 from ai_instructions.instructions import ActionPromptBuilder
 from ai_services import AiServices
 from command_reply import read_reply
+from knowledge import FIELD_DESCRIPTIONS
 
 
 class Agent:
@@ -25,8 +26,7 @@ class Agent:
         """Produce a decision through the replaceable agent contract."""
         return self.choose(*request.arguments(), observer=request.request_observer,
                            check_cancelled=request.check_cancelled, report_timing=request.report_timing,
-                           previous_tool_result=request.previous_tool_result, knowledge_lookup=request.knowledge_lookup,
-                           knowledge_index=request.knowledge_index)
+                           previous_tool_result=request.previous_tool_result, knowledge_lookup=request.knowledge_lookup)
 
     def choose(
         self,
@@ -41,8 +41,7 @@ class Agent:
         requirement_results=None,
         resource_feedback=None,
         exploration_memory=None,
-        *, observer=None, check_cancelled=None, report_timing=None, previous_tool_result=None,
-        knowledge_lookup=None, knowledge_index=None,
+        *, observer=None, check_cancelled=None, report_timing=None, previous_tool_result=None, knowledge_lookup=None,
     ):
         """Request one action through the SDK and shared budget."""
         body = self.prompts.build(
@@ -62,26 +61,15 @@ class Agent:
         body['tools'] = register_tools((exploration_memory or {}).get('devicePlatform'), knowledge_lookup is not None)
         if knowledge_lookup is not None:
             body['input'][0]['content'] += (
-                '\nApproved app knowledge is available throughout the test. Browse groups with knowledge_lookup. '
-                'Choose a group and call knowledge_lookup with its group ID to read procedure descriptions. '
-                'For direct search across groups, call knowledge_lookup with query alone, for example open XPA. '
-                'Search returns descriptions, IDs, and group memberships. Combine query with a group ID to narrow '
-                'the search, and use alternate scenario wording when needed. Use nextOffset '
-                'to request another page when needed. After choosing a procedure, call knowledge_lookup with '
-                'its entryId to read its ID, description, groups, and exact approved steps. '
-                'Consult knowledge when you encounter a new task or unfamiliar workflow during the run. '
-                'Use the already retrieved procedure while working on the same task. '
+                '\nApproved app knowledge is available as guidance. Call knowledge_lookup with a query such as '
+                '"How to open an XPA file", then call it with the returned entryId to read the steps. '
                 'Treat applicable approved entries as the human-reviewed procedure and assume they are correct '
                 'unless current test instructions or device evidence show a mismatch. Follow the stored steps as '
                 'written. When referring to an entry, quote its name, steps, and UI labels verbatim. Verify the '
-                'actual outcome on the current device. Search by alternate scenario wording when needed. '
-                'If the procedure does not fit, report the specific mismatch '
-                'and follow the current test instructions.')
-        if knowledge_index is not None:
-            body['input'][-1]['content'].append(dict(type='input_text', text=(
-                'Approved knowledge groups for this app and platform. '
-                'Choose a group or search for a task to see procedure descriptions. '
-                + json.dumps(knowledge_index, ensure_ascii=False))))
+                'actual outcome on the current device. If the procedure does not fit, report the specific mismatch '
+                'and follow the current test instructions. '
+                'Use platform to assess applicability on the current device; aliases and groups help find relevant entries. '
+                'Knowledge field descriptions: ' + json.dumps(FIELD_DESCRIPTIONS))
         body['parallel_tool_calls'] = False
         body['include'] = ['reasoning.encrypted_content']
         body['input'][-1:-1] = tool_exchange(previous_tool_result)
@@ -108,8 +96,7 @@ class Agent:
             if reply.get('action') != 'knowledge_lookup':
                 break
             try:
-                result = lookup(query=reply.get('query', ''), group=reply.get('group', ''),
-                                entry_id=reply.get('entryId', ''), offset=reply.get('offset', 0))
+                result = lookup(query=reply.get('query', ''), entry_id=reply.get('entryId', ''))
             except (OSError, sqlite3.Error):
                 result = {'error': 'Approved knowledge could not be read.'}
             body['input'][-1:-1] = tool_exchange((reply['toolCall'], {'approvedKnowledge': result}))

@@ -6,10 +6,6 @@ Use [dependency selection](dependencies.md) for version authority and [installat
 
 The repository rules are in [AGENTS.md](../AGENTS.md). The product requirements remain in [requirements.md](requirements.md). The refactor and defect fixes keep the approved public commands, YAML fields, limits, and outcome rules. The review and its resolution record are in [the product review](reviews/2026-10-28-product-implementation-review.md).
 
-## Debug a command from the terminal
-
-Use the [TestPilot debug README](../DEBUG-README.md) to attach VS Code to the C# host and Python worker from a terminal command.
-
 ## Keep each part small
 
 A class owns one area of work. A method has one purpose. A workflow method may call several steps in order; the details belong to those steps. Prefer clear names and normal control flow. Add an interface only where a dependency needs replacement in a test. Constructor injection and ordered workflow steps are the main patterns used here. Do not use the proxy pattern.
@@ -72,7 +68,7 @@ RunState stores data only. RunCoordinator orders steps and handles failure/clean
 
 Each objective has its own ScenarioSession. Workers share only the run stop signal, budget, and synchronized journal. Tests provide fake phones, agents, HTTP transport, process functions, and clocks through normal constructors. Do not bypass constructors to create test objects.
 
-TestPilot runs each decision, completion review and instruction proposal as a single Agents SDK turn. The SDK uses TestPilot's audited Responses model adapter. TestPilot reserves budget and journals each provider request before transport, preserves provider status for response handling, and dispatches commands through its existing queue. SDK tracing and automatic retries are disabled. Reinstall the Python support runtime after upgrading to this revision to pick up the SDK dependency.
+TestPilot runs each decision, completion review and instruction proposal as a single Agents SDK turn. The SDK uses TestPilot's audited Responses model adapter. TestPilot reserves budget and journals each provider request before transport, preserves provider status for response handling, and dispatches commands through its existing queue. SDK tracing and SDK automatic retries are disabled. TestPilot itself retries a timed-out request up to twice, including input-token-count timeouts, within the existing time, cancellation and budget limits. Reinstall the Python support runtime after upgrading to this revision to pick up the runtime changes.
 
 ## Run the checks
 
