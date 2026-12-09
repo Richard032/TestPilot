@@ -6,6 +6,7 @@
   ],
   "settings": {
     "dotnet.defaultSolution": "TestPilot.slnx",
+    "dotnet.preferCSharpExtension": true,
     "python.defaultInterpreterPath": "${userHome}/Development/TestPilot/.local/install/tools/python/bin/python"
   },
   "tasks": {
@@ -17,7 +18,7 @@
         "command": "/usr/local/share/dotnet/dotnet",
         "args": [
           "build",
-          "src/TestPilot/TestPilot.csproj",
+          "TestPilot.slnx",
           "-c",
           "Debug"
         ],
@@ -25,6 +26,13 @@
           "cwd": "${workspaceFolder}"
         },
         "problemMatcher": "$msCompile"
+      },
+      {
+        "label": "Wait for TestPilot Python debugger",
+        "type": "process",
+        "command": "/bin/bash",
+        "args": ["${workspaceFolder}/debug/wait-for-python-debugger.sh"],
+        "problemMatcher": []
       }
     ]
   },
@@ -35,12 +43,19 @@
         "name": "TestPilot host · attach to terminal command",
         "type": "coreclr",
         "request": "attach",
-        "processId": "${command:pickProcess}"
+        "processId": "${command:testpilot.attach.hostPid}"
+      },
+      {
+        "name": "TestPilot BuildWorker · attach",
+        "type": "coreclr",
+        "request": "attach",
+        "processId": "${command:testpilot.attach.buildWorkerPid}"
       },
       {
         "name": "TestPilot Python worker · attach",
         "type": "debugpy",
         "request": "attach",
+        "preLaunchTask": "Wait for TestPilot Python debugger",
         "connect": {
           "host": "127.0.0.1",
           "port": 5678
