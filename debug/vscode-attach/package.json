@@ -1,0 +1,14 @@
+{
+  "name": "testpilot-attach",
+  "displayName": "TestPilot Attach",
+  "description": "Select the TestPilot debug process from the current checkout.",
+  "publisher": "testpilot-local",
+  "version": "0.0.1",
+  "engines": { "vscode": "^1.85.0" },
+  "main": "./extension.js",
+  "files": ["extension.js"],
+  "activationEvents": [
+    "onCommand:testpilot.attach.hostPid",
+    "onCommand:testpilot.attach.buildWorkerPid"
+  ]
+}

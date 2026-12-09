@@ -1,0 +1,36 @@
+#!/bin/bash
+set -euo pipefail
+
+source_root="$(cd "$(dirname "$0")/.." && pwd)"
+export TESTPILOT_INSTALL_ROOT="${TESTPILOT_INSTALL_ROOT:-$HOME/Development/TestPilot/.local/install}"
+source "$TESTPILOT_INSTALL_ROOT/environment.sh"
+
+case "${TESTPILOT_DEBUG_PYTHON:-execution}" in
+  execution|preflight|proposal|all|off) ;;
+  *) echo "TESTPILOT_DEBUG_PYTHON must be execution, preflight, proposal, all, or off." >&2; exit 3 ;;
+esac
+export TESTPILOT_DEBUG_PYTHON="${TESTPILOT_DEBUG_PYTHON:-execution}"
+
+if [ "$TESTPILOT_DEBUG_PYTHON" != off ] && [ -z "${TESTPILOT_DEBUGPY_PATH:-}" ]; then
+  # Use the debugger bundled with VS Code's Python Debugger extension.
+  for libs in "$HOME"/.vscode/extensions/ms-python.debugpy-*/bundled/libs; do
+    if [ -d "$libs/debugpy" ]; then TESTPILOT_DEBUGPY_PATH="$libs"; fi
+  done
+  if [ -z "${TESTPILOT_DEBUGPY_PATH:-}" ]; then
+    echo "Install the VS Code Python Debugger extension or set TESTPILOT_DEBUGPY_PATH to the folder containing debugpy." >&2
+    exit 3
+  fi
+fi
+export TESTPILOT_DEBUGPY_PATH
+
+(cd "$source_root" && dotnet build TestPilot.slnx -c Debug)
+export TESTPILOT_BUILD_WORKER="$source_root/tools/TestPilot.BuildWorker/bin/Debug/net10.0/testpilot-build.dll"
+if [ "${TESTPILOT_DEBUG_BUILD:-0}" = 1 ]; then
+  export TESTPILOT_BUILD_WORKER="$source_root/debug/BuildWorker/bin/Debug/net10.0/testpilot-build-debug.dll"
+fi
+export TESTPILOT_DEBUG_RUNTIME="$source_root/runtime"
+if [ "$TESTPILOT_DEBUG_PYTHON" = all ]; then
+  export TESTPILOT_DEBUG_RUNTIME="$source_root/debug/runtime"
+fi
+export TESTPILOT_WAIT_FOR_DEBUGGER=1
+exec "$source_root/src/TestPilot/bin/Debug/net10.0/testpilot" "$@"
